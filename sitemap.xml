@@ -1,25 +1,36 @@
 <?xml version="1.0" encoding="UTF-8"?>
-
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
-
   <url>
-    <loc>https://celeste.lk/</loc>
+    <loc>https://www.celeste.lk/</loc>
   </url>
-
   <url>
-    <loc>https://celeste.lk/about.html</loc>
+    <loc>https://www.celeste.lk/about</loc>
   </url>
-
   <url>
-    <loc>https://celeste.lk/services.html</loc>
+    <loc>https://www.celeste.lk/range</loc>
   </url>
-
   <url>
-    <loc>https://celeste.lk/solutions.html</loc>
+    <loc>https://www.celeste.lk/locations</loc>
   </url>
-
   <url>
-    <loc>https://celeste.lk/contact.html</loc>
+    <loc>https://www.celeste.lk/brand-highlights</loc>
   </url>
-
+  <url>
+    <loc>https://www.celeste.lk/updates</loc>
+  </url>
+  <url>
+    <loc>https://www.celeste.lk/services</loc>
+  </url>
+  <url>
+    <loc>https://www.celeste.lk/careers</loc>
+  </url>
+  <url>
+    <loc>https://www.celeste.lk/join-us</loc>
+  </url>
+  <url>
+    <loc>https://www.celeste.lk/list-with-celeste</loc>
+  </url>
+  <url>
+    <loc>https://www.celeste.lk/contact</loc>
+  </url>
 </urlset>
