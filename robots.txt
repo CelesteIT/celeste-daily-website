@@ -1,4 +1,4 @@
 User-agent: *
 Allow: /
 
-Sitemap: https://celeste.lk/sitemap.xml
+Sitemap: https://www.celeste.lk/sitemap.xml

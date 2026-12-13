@@ -10846,3 +10846,66 @@ body.product-modal-open {
     max-width: 100%;
   }
 }
+
+/* Order CTA (home brand section) */
+.brand-message-title--order {
+  white-space: normal;
+  max-width: 900px;
+  font-family: 'Fraunces', serif;
+  font-size: clamp(2rem, 3.6vw, 3.4rem);
+}
+
+.order-cta {
+  margin-top: 30px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 18px;
+  position: relative;
+  z-index: 1;
+}
+
+.order-cta-btn {
+  min-height: 56px;
+  padding: 0 32px;
+  font-size: 16px;
+  gap: 10px;
+}
+
+.order-cta-platforms {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  font-size: 0.85rem;
+  font-weight: 600;
+  color: #6b7280;
+}
+
+.order-cta-platforms img {
+  width: 40px;
+  height: 40px;
+  object-fit: cover;
+  border-radius: 10px;
+  border: 1px solid rgba(17, 17, 17, 0.08);
+}
+
+a.range-platform-pill {
+  color: #ffffff;
+  text-decoration: none;
+  transition: var(--transition);
+}
+
+a.range-platform-pill:hover {
+  background: #ffffff;
+  color: #111111;
+}
+
+@media (max-width: 768px) {
+  .brand-message-title--order {
+    font-size: clamp(1.7rem, 7vw, 2.3rem);
+  }
+
+  .order-cta-btn {
+    width: 100%;
+  }
+}
