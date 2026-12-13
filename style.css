@@ -10848,13 +10848,6 @@ body.product-modal-open {
 }
 
 /* Order CTA (home brand section) */
-.brand-message-title--order {
-  white-space: normal;
-  max-width: 900px;
-  font-family: 'Fraunces', serif;
-  font-size: clamp(2rem, 3.6vw, 3.4rem);
-}
-
 .order-cta {
   margin-top: 30px;
   display: flex;
@@ -10901,11 +10894,7 @@ a.range-platform-pill:hover {
 }
 
 @media (max-width: 768px) {
-  .brand-message-title--order {
-    font-size: clamp(1.7rem, 7vw, 2.3rem);
-  }
-
-  .order-cta-btn {
+    .order-cta-btn {
     width: 100%;
   }
 }
