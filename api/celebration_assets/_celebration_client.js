@@ -1,4 +1,5 @@
-/* Celeste Daily: October 2026 milestone screen.
+/* Celeste Daily: monthly milestone screen.
+ * Month, target and dates come from the server (celebration.py campaign settings).
  * No sales arithmetic is independently sourced from the browser:
  * all figures come from the authenticated, governed celebration endpoint.
  */
@@ -9,10 +10,14 @@
   const REFRESH_MS = 30000;
   const REQUEST_TIMEOUT_MS = 75000;
   const MAX_CLIENT_SOURCE_AGE_MS = 180000;
-  const EVENT_START = '2026-10-01';
-  const EVENT_LAST_DAY = '2026-10-31';
-  const DEADLINE = Date.parse('2026-11-01T00:00:00+05:30');
-  const ACHIEVEMENT_KEY = 'celeste-celebration-october-2026-265m-seen';
+  const campaign = document.body.dataset;
+  const TARGET = Number(campaign.target);
+  const MONTH = campaign.month;
+  const EVENT_START = campaign.start;
+  const EVENT_LAST_DAY = campaign.lastDay;
+  const DEADLINE = Date.parse(campaign.deadline);
+  const LIGHT_VALUE = 10000000; // One bulb on the road is Rs. 10 million.
+  const ACHIEVEMENT_KEY = 'celeste-celebration-seen-' + campaign.event;
   const moneyFormat = new Intl.NumberFormat('en-LK', {
     minimumFractionDigits: 2, maximumFractionDigits: 2,
   });
@@ -21,17 +26,15 @@
   });
   const $ = (id) => document.getElementById(id);
   const el = {
-    monthly: $('monthly-total'), today: $('today-sales'), remaining: $('remaining-value'),
-    remainingLabel: $('remaining-label'), remainingFoot: $('remaining-foot'),
-    progress: $('progress-percent'), progressFill: $('progress-fill'),
-    progressTrack: $('progress-track'), status: $('live-status'),
+    monthly: $('monthly-total'), cents: $('monthly-cents'), total: document.querySelector('.total'),
+    today: $('today-sales'), todayOrders: $('today-orders'),
+    remaining: $('remaining-value'), remainingLabel: $('remaining-label'), remainingFoot: $('remaining-foot'),
+    progress: $('progress-percent'), scene: $('scene'), status: $('live-status'),
     statusLabel: $('status-label'), meta: $('total-meta'), lastSync: $('last-sync'),
-    countdown: $('countdown'), achieved: $('achievement-banner'), historySync: $('history-sync'),
-    overlay: $('celebration-overlay'), overlayBanknotes: $('overlay-banknotes'), notice: $('notice'), noticeText: $('notice-text'),
+    countdown: $('countdown'), historySync: $('history-sync'),
+    overlay: $('celebration-overlay'), notice: $('notice'), noticeText: $('notice-text'),
     loginLink: $('login-link'), returnButton: $('return-button'),
-    soundButton: $('sound-button'), soundLabel: $('sound-label'), canvas: $('fx-canvas'),
-    changeChip: $('sales-change-chip'), totalPanel: document.querySelector('.total-panel'),
-    cashBurst: $('cash-burst'), dashboard: $('dashboard'),
+    soundButton: $('sound-button'), canvas: $('fx-canvas'), changeChip: $('sales-change-chip'),
   };
 
   let lastSnapshot = null;
@@ -45,14 +48,13 @@
   let audioContext = null;
   let lastCashPlayedAt = 0;
   let cashNoiseBuffer = null;
-  let burstCleanup = 0;
+  let stopped = false;
   let changeTimer = 0;
   let glowTimer = 0;
-  let confetti = [];
+  let sparks = [];
   let effectFrame = 0;
   let effectUntil = 0;
   let celebrationTimer = 0;
-  let celebrationStartedAt = 0;
   const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
   function setStatus(label, state) {
@@ -82,28 +84,22 @@
     }).format(new Date(iso));
   }
 
+  function paintMonthly(value) {
+    const [whole, cents] = moneyFormat.format(value).split('.');
+    el.monthly.textContent = whole;
+    el.cents.textContent = '.' + cents;
+  }
+
   function animateMonthly(value) {
     cancelAnimationFrame(numberAnimation);
-    if (reduceMotion) {
-      displayedMonthly = value;
-      el.monthly.textContent = moneyFormat.format(value);
-      return;
-    }
-    const from = displayedMonthly === null ? value : displayedMonthly;
+    if (reduceMotion || displayedMonthly === null) { displayedMonthly = value; paintMonthly(value); return; }
+    const from = displayedMonthly;
     const start = performance.now();
-    const duration = displayedMonthly === null ? 0 : 1050;
-    if (duration === 0) {
-      displayedMonthly = value;
-      el.monthly.textContent = moneyFormat.format(value);
-      return;
-    }
     function frame(now) {
-      const t = Math.min(1, (now - start) / duration);
-      const ease = 1 - Math.pow(1 - t, 4);
-      displayedMonthly = from + (value - from) * ease;
-      el.monthly.textContent = moneyFormat.format(displayedMonthly);
+      const t = Math.min(1, Math.max(0, (now - start) / 1050));
+      displayedMonthly = t < 1 ? from + (value - from) * (1 - Math.pow(1 - t, 4)) : value;
+      paintMonthly(displayedMonthly);
       if (t < 1) numberAnimation = requestAnimationFrame(frame);
-      else { displayedMonthly = value; el.monthly.textContent = moneyFormat.format(value); }
     }
     numberAnimation = requestAnimationFrame(frame);
   }
@@ -113,20 +109,21 @@
     const now = currentServerNow();
     if (now === null) return;
     const remaining = Math.max(0, deadline - now);
-    const hours = Math.floor(remaining / 3600000);
-    const minutes = Math.floor((remaining % 3600000) / 60000);
-    const seconds = Math.floor((remaining % 60000) / 1000);
-    el.countdown.textContent = `${String(hours).padStart(2, '0')}:${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`;
-    if (remaining === 0) {
-      el.countdown.textContent = '00:00:00';
-      if (lastSnapshot) { setStatus('EVENT ENDED', 'error'); el.meta.textContent = 'OCTOBER HAS ENDED · THIS DISPLAY IS A PREVIOUS SNAPSHOT'; }
+    const days = Math.floor(remaining / 86400000);
+    const pad = (n) => String(n).padStart(2, '0');
+    const clock = `${pad(Math.floor(remaining / 3600000) % 24)}:${pad(Math.floor(remaining / 60000) % 60)}:${pad(Math.floor(remaining / 1000) % 60)}`;
+    el.countdown.textContent = (days ? `${days} day${days === 1 ? '' : 's'} ` : '') + clock;
+    if (remaining === 0 && lastSnapshot) {
+      setStatus('Month ended', 'error');
+      el.meta.textContent = `${MONTH} has ended. This is the last verified figure.`;
+      return;
     }
     if (lastSnapshot && now - Date.parse(lastSnapshot.live_read_at) > MAX_CLIENT_SOURCE_AGE_MS) {
       if (!disconnected) {
         disconnected = true;
-        setStatus('DATA DELAYED', 'error');
-        el.meta.textContent = 'LATEST VERIFIED SNAPSHOT · NOT CURRENTLY LIVE';
-        showNotice('Live data is delayed. Displayed figures are the last verified snapshot.');
+        setStatus('Data delayed', 'error');
+        el.meta.textContent = 'at the last verified update';
+        showNotice('Live data is delayed. These are the last verified figures.');
       }
     }
   }
@@ -138,32 +135,31 @@
     serverNowAtReceipt = null;
     receivedAt = null;
     el.monthly.textContent = '—';
+    el.cents.textContent = '';
     el.today.textContent = '—';
+    el.todayOrders.textContent = 'Uber and PickMe';
     el.remaining.textContent = '—';
     el.progress.textContent = '—';
-    el.progressFill.style.width = '0%';
-    el.progressTrack.setAttribute('aria-valuenow', '0');
-    el.achieved.hidden = true;
-    el.lastSync.textContent = 'VERIFIED LIVE DATA UNAVAILABLE';
-    el.meta.textContent = 'PRIVATE LIVE SALES REQUIRE CELEBRATION ACCESS';
-    el.historySync.textContent = 'OCTOBER HISTORY UNAVAILABLE';
+    el.countdown.textContent = '—';
+    drawScene();
+    el.lastSync.textContent = 'No live data';
+    el.historySync.textContent = '';
+    el.meta.textContent = 'Sign in to see live sales';
     window.clearTimeout(changeTimer);
+    window.clearTimeout(glowTimer);
     el.changeChip.hidden = true;
-    el.totalPanel.classList.remove('sales-changed');
-    el.today.classList.remove('sales-changed');
-    el.dashboard.classList.remove('verified-money-event');
-    el.cashBurst.replaceChildren();
-    window.clearTimeout(burstCleanup);
+    el.total.classList.remove('bump');
+    el.scene.classList.remove('wave');
   }
 
   function validateSnapshot(data) {
-    if (!data || data.event !== 'CELESTE_OCTOBER_265_MILLION' || data.status !== 'LIVE') return false;
+    if (!data || data.event !== campaign.event || data.status !== 'LIVE') return false;
     if (typeof data.business_date !== 'string' || data.business_date < EVENT_START || data.business_date > EVENT_LAST_DAY) return false;
     if (typeof data.server_time !== 'string' || data.server_time.slice(0, 10) !== data.business_date) return false;
     for (const k of ['monthly_sales', 'today_sales', 'historical_sales', 'target', 'remaining', 'above_target', 'progress_percent']) {
       if (!safeNumber(data[k])) return false;
     }
-    if (data.target !== 265000000 || Math.abs((data.historical_sales + data.today_sales) - data.monthly_sales) > 0.015) return false;
+    if (data.target !== TARGET || Math.abs((data.historical_sales + data.today_sales) - data.monthly_sales) > 0.015) return false;
     if (typeof data.target_achieved !== 'boolean' || data.target_achieved !== (data.monthly_sales >= data.target)) return false;
     const expectedHistory = data.business_date === EVENT_START ? null : (() => {
       const day = new Date(data.business_date + 'T12:00:00Z');
@@ -197,26 +193,21 @@
     window.clearTimeout(changeTimer);
     window.clearTimeout(glowTimer);
     const increase = amount > 0;
-    el.changeChip.textContent = increase
-      ? '✦  VERIFIED NEW SALES  + ' + fmtMoney(amount)
-      : '✦  VERIFIED SALES ADJUSTMENT  ' + fmtMoney(Math.abs(amount));
+    el.changeChip.textContent = increase ? '+ ' + fmtMoney(amount) + ' just now' : 'Adjusted by ' + fmtMoney(Math.abs(amount));
     el.changeChip.classList.toggle('adjustment', !increase);
     el.changeChip.hidden = false;
-    el.totalPanel.classList.remove('sales-changed');
-    el.today.classList.remove('sales-changed');
-    el.dashboard.classList.remove('verified-money-event');
-    // Restart visual cue for a subsequent update.
-    void el.totalPanel.offsetWidth;
-    el.totalPanel.classList.add('sales-changed');
-    el.today.classList.add('sales-changed');
-    if (increase) el.dashboard.classList.add('verified-money-event');
     changeTimer = window.setTimeout(() => { el.changeChip.hidden = true; }, 10000);
+    if (!increase) return;
+    el.total.classList.remove('bump');
+    el.scene.classList.remove('wave');
+    void el.total.offsetWidth; // Restart the animation for back-to-back updates.
+    el.total.classList.add('bump');
+    el.scene.classList.add('wave');
     glowTimer = window.setTimeout(() => {
-      el.totalPanel.classList.remove('sales-changed');
-      el.today.classList.remove('sales-changed');
-      el.dashboard.classList.remove('verified-money-event');
-    }, 2300);
-    if (increase) { playCashSound(); launchCashBurst(); }
+      el.total.classList.remove('bump');
+      el.scene.classList.remove('wave');
+    }, 2600);
+    playSaleSound();
   }
 
   function displaySnapshot(data) {
@@ -228,41 +219,37 @@
     serverNowAtReceipt = Date.parse(data.server_time);
     receivedAt = Date.now();
     clearNotice();
-    setStatus('LIVE · AUTO UPDATING', 'live');
+    setStatus('Live', 'live');
     animateMonthly(data.monthly_sales);
     el.today.textContent = fmtMoney(data.today_sales);
     if (previousToday !== null) {
       const centsChanged = Math.round(data.today_sales * 100) - Math.round(previousToday * 100);
       if (centsChanged !== 0) flashVerifiedChange(centsChanged / 100);
     }
-    // Historical corrections can change the monthly total; never play a false
-    // live-sale cash sound for the separate historical re-verification.
-    if (previousHistory !== null && Math.round(data.historical_sales * 100) !== Math.round(previousHistory * 100)) {
-      el.meta.textContent = 'HISTORICAL SALES REVERIFIED · SEE COMPLETED-DAY FIGURES';
+    // Historical corrections change the monthly total without a sale sound.
+    const reverified = previousHistory !== null && Math.round(data.historical_sales * 100) !== Math.round(previousHistory * 100);
+    el.meta.textContent = reverified ? `of ${campaign.target / 1e6} million, earlier days rechecked` : `of ${campaign.target / 1e6} million`;
+    // Never round up to 100% before the goal is truly reached.
+    const shown = data.target_achieved ? data.progress_percent : Math.min(99.99, data.progress_percent);
+    el.progress.textContent = percentFormat.format(shown) + '%';
+    if (Number.isInteger(data.order_count_today)) {
+      el.todayOrders.textContent = data.order_count_today.toLocaleString('en-LK') + ' orders on Uber and PickMe';
     }
-    el.progress.textContent = percentFormat.format(data.progress_percent) + '%';
-    el.progressFill.style.width = Math.min(100, data.progress_percent) + '%';
-    el.progressTrack.setAttribute('aria-valuenow', String(Math.min(100, data.progress_percent)));
-    el.lastSync.textContent = 'TODAY ODOO VERIFIED · ' + fmtTime(data.live_read_at);
-    el.historySync.textContent = 'HISTORY VERIFIED · ' + fmtTime(data.history_verified_at);
-    if (!(previousHistory !== null && Math.round(data.historical_sales * 100) !== Math.round(previousHistory * 100))) {
-      el.meta.textContent = 'OCTOBER COMPLETED DAYS (VERIFIED) + TODAY’S LIVE PICKME & UBER';
-    }
+    el.lastSync.textContent = 'Today updated ' + fmtTime(data.live_read_at);
+    el.historySync.textContent = 'Earlier days checked ' + fmtTime(data.history_verified_at);
+    updateScene(data.monthly_sales);
     if (data.target_achieved) {
-      el.remainingLabel.innerHTML = 'ABOVE OUR GOAL <span>✦</span>';
+      el.remainingLabel.textContent = 'Past our goal by';
       el.remaining.textContent = fmtMoney(data.above_target);
-      el.remainingFoot.textContent = 'EVERY ADDITIONAL ORDER TAKES US FURTHER.';
-      el.achieved.hidden = false;
+      el.remainingFoot.textContent = 'Goal reached. Keep going!';
       if (!seenAchievement()) {
         markAchievementSeen();
-        // The first verified response already above target also triggers celebration.
-        window.setTimeout(startCelebration, first ? 850 : 350);
+        window.setTimeout(startCelebration, first ? 2200 : 1700); // Let the rider reach the star first.
       }
     } else {
-      el.remainingLabel.innerHTML = 'REMAINING TO OUR GOAL <span>↗</span>';
+      el.remainingLabel.textContent = 'Left to go';
       el.remaining.textContent = fmtMoney(data.remaining);
-      el.remainingFoot.textContent = 'EVERY ORDER GETS US CLOSER.';
-      el.achieved.hidden = true;
+      el.remainingFoot.textContent = 'Every order moves us forward';
     }
     updateCountdown();
   }
@@ -279,15 +266,16 @@
       if (response.status === 401 || response.status === 403) {
         if (!el.overlay.hidden) stopCelebration();
         clearPrivateData();
-        setStatus('SIGN IN REQUIRED', 'error');
-        showNotice('Your celebration access has expired. Sign in to continue.', true);
+        stopped = true;
+        setStatus('Signed out', 'error');
+        showNotice('Your sign-in has expired.', true);
         return; // Do not continuously hammer the protected endpoint.
       }
       if (response.status === 409) {
         if (!el.overlay.hidden) stopCelebration();
-        setStatus('EVENT ENDED', 'error');
-        el.meta.textContent = 'OCTOBER CAMPAIGN IS NOT ACTIVE';
-        showNotice('The October campaign is not active; figures cannot be presented as LIVE.');
+        stopped = true;
+        setStatus('Month ended', 'error');
+        showNotice(`The ${MONTH} campaign has ended.`);
         return;
       }
       if (!response.ok) throw new Error('HTTP ' + response.status);
@@ -297,291 +285,276 @@
     } catch (err) {
       disconnected = true;
       if (lastSnapshot) {
-        setStatus('RECONNECTING', 'error');
-        el.meta.textContent = 'LAST VERIFIED SNAPSHOT · LIVE SOURCE NOT CURRENTLY AVAILABLE';
-        showNotice('Live data is temporarily unavailable. Figures shown are the last verified snapshot.');
+        setStatus('Reconnecting', 'error');
+        el.meta.textContent = 'at the last verified update';
+        showNotice('Live data is not available right now. These are the last verified figures.');
       } else {
-        setStatus('CONNECTION DELAYED', 'error');
-        showNotice('Waiting for verified live sales. Retrying automatically.');
+        setStatus('Connecting', 'error');
+        showNotice('Waiting for live sales. Trying again automatically.');
       }
     } finally {
       clearTimeout(timeout);
-      if (el.statusLabel.textContent !== 'SIGN IN REQUIRED' && el.statusLabel.textContent !== 'EVENT ENDED') {
+      if (!stopped) {
         pollTimer = window.setTimeout(poll, Math.max(0, REFRESH_MS - (Date.now() - startedAt)));
       }
     }
   }
 
 
-function ensureCashNoise() {
-  if (!audioContext || cashNoiseBuffer) return;
-  // Original browser-generated sound, not an external audio file or third-party asset.
-  const rate = audioContext.sampleRate;
-  const buffer = audioContext.createBuffer(1, Math.ceil(rate * 0.13), rate);
-  const signal = buffer.getChannelData(0);
-  let previous = 0;
-  for (let i = 0; i < signal.length; i++) {
-    const white = Math.random() * 2 - 1;
-    previous = 0.72 * previous + 0.28 * white;
-    signal[i] = (white * 0.67 + previous * 0.33) * (1 - i / signal.length * 0.18);
-  }
-  cashNoiseBuffer = buffer;
-}
+  /* ---------- The road scene ---------- */
+  const lights = Math.ceil(TARGET / LIGHT_VALUE);
+  const perSwag = lights % 7 === 0 ? 7 : 5;
+  const GOLD = '#d9b45b';
+  const FIREWORKS = [GOLD, '#ffffff'];
+  let road = null;
 
-function playCashSound(preview = false) {
-  // An ATM-note-dispensing sound: motor start, fast paper flutters and two firm end clicks.
-  // Only a VERIFIED increase (or the explicit enable-button preview) triggers audio.
-  if (!soundEnabled || !audioContext || audioContext.state !== 'running') return;
-  const current = Date.now();
-  if (!preview && current - lastCashPlayedAt < 2900) return;
-  lastCashPlayedAt = current;
-  try {
-    ensureCashNoise();
-    const now = audioContext.currentTime + 0.022;
-    const compressor = audioContext.createDynamicsCompressor();
-    compressor.threshold.value = -19;
-    compressor.knee.value = 17;
-    compressor.ratio.value = 5;
-    compressor.attack.value = 0.004;
-    compressor.release.value = 0.12;
-    compressor.connect(audioContext.destination);
-    const master = audioContext.createGain();
-    master.gain.setValueAtTime(preview ? 0.33 : 0.76, now);
-    master.connect(compressor);
-    const output = master;
-    const flutterCount = preview ? 5 : 12;
-    const flutterInterval = preview ? 0.075 : 0.073;
-
-    // The low motor hum gives the sequence a physical ATM dispenser character.
-    const motor = audioContext.createOscillator();
-    const motorGain = audioContext.createGain();
-    motor.type = 'sawtooth';
-    motor.frequency.setValueAtTime(94, now);
-    motor.frequency.linearRampToValueAtTime(123, now + 0.23);
-    motor.frequency.linearRampToValueAtTime(102, now + flutterCount * flutterInterval + 0.16);
-    motorGain.gain.setValueAtTime(0.0001, now);
-    motorGain.gain.exponentialRampToValueAtTime(0.060, now + 0.065);
-    motorGain.gain.setValueAtTime(0.055, now + flutterCount * flutterInterval);
-    motorGain.gain.exponentialRampToValueAtTime(0.0001, now + flutterCount * flutterInterval + 0.20);
-    const motorFilter = audioContext.createBiquadFilter();
-    motorFilter.type = 'lowpass';
-    motorFilter.frequency.value = 385;
-    motor.connect(motorFilter);
-    motorFilter.connect(motorGain);
-    motorGain.connect(output);
-    motor.start(now);
-    motor.stop(now + flutterCount * flutterInterval + 0.22);
-
-    for (let i = 0; i < flutterCount; i++) {
-      const at = now + 0.065 + i * flutterInterval;
-      const paper = audioContext.createBufferSource();
-      paper.buffer = cashNoiseBuffer;
-      paper.playbackRate.value = 0.88 + (i % 4) * 0.13;
-      const paperFilter = audioContext.createBiquadFilter();
-      paperFilter.type = 'bandpass';
-      paperFilter.frequency.value = 1480 + (i % 3) * 270;
-      paperFilter.Q.value = 0.55;
-      const paperGain = audioContext.createGain();
-      paperGain.gain.setValueAtTime(0.0001, at);
-      paperGain.gain.exponentialRampToValueAtTime(0.19 + (i % 3) * 0.024, at + 0.004);
-      paperGain.gain.exponentialRampToValueAtTime(0.0001, at + 0.065);
-      paper.connect(paperFilter);
-      paperFilter.connect(paperGain);
-      paperGain.connect(output);
-      paper.start(at);
-      paper.stop(at + 0.071);
-      const mechanism = audioContext.createOscillator();
-      const clickGain = audioContext.createGain();
-      mechanism.type = 'square';
-      mechanism.frequency.setValueAtTime(510 + (i % 2) * 165, at);
-      clickGain.gain.setValueAtTime(0.0001, at);
-      clickGain.gain.exponentialRampToValueAtTime(0.044, at + 0.002);
-      clickGain.gain.exponentialRampToValueAtTime(0.0001, at + 0.021);
-      mechanism.connect(clickGain);
-      clickGain.connect(output);
-      mechanism.start(at);
-      mechanism.stop(at + 0.026);
-    }
-    // A brief double-clack at the end sounds like the tray opening.
-    [0, 0.092].forEach((delay) => {
-      const at = now + flutterCount * flutterInterval + 0.105 + delay;
-      const clack = audioContext.createOscillator();
-      const gain = audioContext.createGain();
-      clack.type = 'triangle';
-      clack.frequency.setValueAtTime(225, at);
-      clack.frequency.exponentialRampToValueAtTime(113, at + 0.075);
-      gain.gain.setValueAtTime(0.0001, at);
-      gain.gain.exponentialRampToValueAtTime(0.18, at + 0.005);
-      gain.gain.exponentialRampToValueAtTime(0.0001, at + 0.074);
-      clack.connect(gain);
-      gain.connect(output);
-      clack.start(at);
-      clack.stop(at + 0.082);
+  function drawScene() {
+    const w = Math.max(320, el.scene.clientWidth);
+    const h = Math.max(180, el.scene.clientHeight);
+    const small = w < 760;
+    const ground = h * (small ? 0.76 : 0.74);
+    const x0 = w * 0.045;
+    const x1 = w * (small ? 0.86 : 0.915);
+    const step = (x1 - x0) / lights;
+    const top = h * 0.24;
+    const r = Math.min(step * 0.27, h * 0.034);
+    const k = Math.min(h / 330, w / 900); // Rider scale.
+    let seed = 28;
+    const rnd = () => { seed = (seed * 16807) % 2147483647; return seed / 2147483647; };
+    let out = `<svg viewBox="0 0 ${w} ${h}" preserveAspectRatio="none" aria-hidden="true"><defs>
+      <radialGradient id="halo"><stop offset="0" stop-color="#d9b45b" stop-opacity=".75"/><stop offset="1" stop-color="#d9b45b" stop-opacity="0"/></radialGradient>
+      <linearGradient id="beam"><stop offset="0" stop-color="#fff" stop-opacity=".6"/><stop offset="1" stop-color="#fff" stop-opacity="0"/></linearGradient></defs>`;
+    // City skyline, two depths.
+    [[0.22, 0.5, 0.2], [0.55, 0.36, 0.1]].forEach(([line, high, low], layer) => {
+      let x = -10;
+      while (x < w) {
+        const bw = h * (0.12 + rnd() * 0.17);
+        const bh = h * (low + rnd() * (high - low));
+        out += `<rect x="${x}" y="${ground - bh}" width="${bw + 1}" height="${bh + 4}" fill="#000" stroke="#fff" stroke-opacity="${line}" stroke-width="${Math.max(1, h * 0.004)}"/>`;
+        if (layer === 1) {
+          const u = h * 0.028;
+          for (let wy = ground - bh + u; wy < ground - u * 1.6; wy += u * 1.7) {
+            for (let wx = x + u; wx < x + bw - u; wx += u * 1.6) {
+              if (rnd() > 0.6) out += `<rect x="${wx}" y="${wy}" width="${u * 0.6}" height="${u * 0.8}" fill="#d9b45b" opacity="${(0.45 + rnd() * 0.45).toFixed(2)}"/>`;
+            }
+          }
+        }
+        x += bw;
+      }
     });
-  } catch (_) { /* The verified visual animation still works if sound is unavailable. */ }
-}
-
-function launchCashBurst() {
-  if (reduceMotion || document.hidden || !el.cashBurst) return;
-  window.clearTimeout(burstCleanup);
-  el.cashBurst.replaceChildren();
-  // Decorative note shapes only; they are NOT individual transactions or fabricated sales.
-  const count = window.innerWidth < 900 ? 8 : 15;
-  const fragment = document.createDocumentFragment();
-  for (let i = 0; i < count; i++) {
-    const note = document.createElement('span');
-    note.className = 'cash-note';
-    const angle = (i / count) * Math.PI * 2;
-    const distance = (window.innerWidth < 900 ? 115 : 200) + (i % 5) * 31;
-    note.style.setProperty('--cash-x', `${Math.round(Math.cos(angle) * distance)}px`);
-    note.style.setProperty('--cash-y', `${Math.round(Math.sin(angle) * distance * .52 - 95)}px`);
-    note.style.setProperty('--cash-rot', `${(i * 71) % 280 - 140}deg`);
-    note.style.setProperty('--cash-delay', `${(i % 5) * 45}ms`);
-    fragment.appendChild(note);
+    // Road.
+    out += `<rect x="-5" y="${ground}" width="${w + 10}" height="${h - ground + 5}" fill="#000"/><rect y="${ground}" width="${w}" height="${Math.max(2, h * 0.009)}" fill="#fff"/>`;
+    const laneY = ground + (h - ground) * 0.42;
+    out += `<line class="dashes" x1="0" x2="${w + 80}" y1="${laneY}" y2="${laneY}" stroke="#fff" stroke-width="${Math.max(2, h * 0.011)}" stroke-dasharray="44 36"/>`;
+    // Poles, wires and one bulb per Rs. 10 million.
+    const sag = h * 0.12;
+    let wires = '';
+    let bulbs = '';
+    for (let a = 0; a < lights; a += perSwag) {
+      const b = Math.min(lights, a + perSwag);
+      const xa = x0 + a * step;
+      const xb = x0 + b * step;
+      wires += `<path d="M${xa} ${top}Q${(xa + xb) / 2} ${top + sag * 2} ${xb} ${top}" fill="none" stroke="#fff" stroke-width="${Math.max(1.5, h * 0.007)}"/>`;
+      wires += `<rect x="${xa - h * 0.006}" y="${top - h * 0.02}" width="${h * 0.012}" height="${ground - top + h * 0.02}" fill="#fff"/>`;
+      if (a > 0) wires += `<text x="${xa}" y="${top - h * 0.05}" text-anchor="middle" font-size="${h * (small ? 0.06 : 0.062)}">${a * LIGHT_VALUE / 1e6}M</text>`;
+      for (let i = a; i < b; i++) {
+        const t = (i + 0.5 - a) / (b - a);
+        const bx = x0 + (i + 0.5) * step;
+        const by = top + 4 * sag * t * (1 - t) + r * 1.35;
+        bulbs += `<g class="bulb" style="--i:${i}"><rect x="${bx - r * 0.4}" y="${by - r * 1.6}" width="${r * 0.8}" height="${r * 0.8}" fill="#fff"/><circle cx="${bx}" cy="${by}" r="${r}" fill="#000" stroke="#fff" stroke-width="1.5"/><g class="glow" opacity="0"><circle cx="${bx}" cy="${by}" r="${r * 2.5}" fill="${GOLD}" opacity=".25"/><circle cx="${bx}" cy="${by}" r="${r}" fill="${GOLD}"/><circle cx="${bx - r * 0.3}" cy="${by - r * 0.3}" r="${r * 0.28}" fill="#fff"/></g></g>`;
+      }
+    }
+    // Star lantern at the goal.
+    const sr = h * 0.135;
+    let star = '';
+    for (let i = 0; i < 16; i++) {
+      const q = i % 2 ? sr * 0.66 : sr;
+      star += `${x1 + q * Math.sin(i * Math.PI / 8)},${top - q * Math.cos(i * Math.PI / 8)} `;
+    }
+    out += wires + `<rect x="${x1 - h * 0.009}" y="${top}" width="${h * 0.018}" height="${ground - top}" fill="#fff"/>` + bulbs;
+    out += `<g id="goal"><circle cx="${x1}" cy="${top}" r="${sr * 2.3}" fill="url(#halo)" class="goal-halo" opacity=".45"/><polygon points="${star}" fill="${GOLD}"/><circle cx="${x1}" cy="${top}" r="${sr * 0.68}" fill="#fff"/><text x="${x1}" y="${top + sr * 0.15}" text-anchor="middle" font-size="${sr * 0.42}" style="fill:#000">${TARGET / 1e6}M</text></g>`;
+    // Delivery rider. Origin is the ground point under the scooter's front wheel.
+    out += `<g class="rider" id="rider"><g transform="translate(0 ${ground + (h - ground) * 0.3}) scale(${k})">
+      <ellipse cx="-50" cy="2" rx="76" ry="5" fill="#000" opacity=".4"/>
+      <polygon points="8,-54 150,-34 150,0 8,-46" fill="url(#beam)"/>
+      <g class="rider-bob">
+        <rect x="-122" y="-104" width="50" height="48" rx="5" fill="#fff" stroke="#000" stroke-width="2"/><image href="/celebration/emblem.png" x="-114" y="-97" width="34" height="34"/>
+        <path d="M-120 -48H-62L-48 -24H-22L-6 -70H4L0 -46Q8 -34 4 -20H-20L-26 -13H-104Q-124 -22 -120 -48Z" fill="${GOLD}"/>
+        <path d="M-104 -57H-58Q-50 -57 -52 -48H-108Z" fill="#fff" stroke="#000" stroke-width="2"/>
+        <path d="M-76 -58Q-44 -64 -40 -52L-38 -22H-26" fill="none" stroke="#fff" stroke-width="17" stroke-linecap="round" stroke-linejoin="round"/><path d="M-76 -58Q-44 -64 -40 -52L-38 -22H-26" fill="none" stroke="#000" stroke-width="13" stroke-linecap="round" stroke-linejoin="round"/>
+        <path d="M-74 -56L-62 -98" stroke="#000" stroke-width="29" stroke-linecap="round"/><path d="M-74 -56L-62 -98" stroke="#fff" stroke-width="25" stroke-linecap="round"/>
+        <path d="M-60 -94L-36 -74L-8 -78" fill="none" stroke="#000" stroke-width="14" stroke-linecap="round" stroke-linejoin="round"/><path d="M-60 -94L-36 -74L-8 -78" fill="none" stroke="#fff" stroke-width="10" stroke-linecap="round" stroke-linejoin="round"/>
+        <path d="M-14 -80L2 -76" stroke="${GOLD}" stroke-width="6" stroke-linecap="round"/>
+        <circle cx="-53" cy="-122" r="15" fill="#fff" stroke="#000" stroke-width="2"/><path d="M-71 -119A18 19 0 0 1 -35 -125L-33 -120L-58 -117L-60 -108Q-70 -110 -71 -119Z" fill="${GOLD}" stroke="#000" stroke-width="2"/>
+        <circle cx="4" cy="-52" r="5" fill="#fff"/>
+      </g>
+      ${[-100, 0].map((cx) => `<g class="wheel"><circle cx="${cx}" cy="-13" r="14" fill="#000" stroke="#fff" stroke-width="3"/><path d="M${cx - 9} -13H${cx + 9}M${cx} -22V-4" stroke="#fff" stroke-width="2"/></g>`).join('')}
+    </g></g></svg>`;
+    el.scene.innerHTML = out;
+    road = { x0, x1, rider: $('rider'), bulbs: [...el.scene.querySelectorAll('.bulb')], halo: el.scene.querySelector('.goal-halo') };
+    updateScene(lastSnapshot ? lastSnapshot.monthly_sales : 0);
   }
-  el.cashBurst.appendChild(fragment);
-  burstCleanup = window.setTimeout(() => { el.cashBurst.replaceChildren(); }, 2450);
-}
+
+  function updateScene(sales) {
+    if (!road) return;
+    const share = Math.min(1, sales / TARGET);
+    road.rider.style.transform = `translateX(${road.x0 + (road.x1 - road.x0) * share}px)`;
+    road.bulbs.forEach((bulb, i) => {
+      const part = Math.max(0, Math.min(1, (sales - i * LIGHT_VALUE) / LIGHT_VALUE));
+      bulb.classList.toggle('lit', part === 1);
+      bulb.classList.toggle('next', part > 0 && part < 1);
+      bulb.querySelector('.glow').setAttribute('opacity', part === 1 ? 1 : (part * 0.65).toFixed(3));
+    });
+    road.halo.setAttribute('opacity', share === 1 ? 1 : 0.45);
+    el.scene.setAttribute('aria-valuenow', (share * 100).toFixed(2));
+  }
+
+  /* ---------- Sound: made in the browser, no audio files ---------- */
+  function bell(frequency, at, volume, length) {
+    [[1, 1], [2.76, 0.35], [5.4, 0.12]].forEach(([ratio, level]) => {
+      const osc = audioContext.createOscillator();
+      const gain = audioContext.createGain();
+      osc.frequency.value = frequency * ratio;
+      gain.gain.setValueAtTime(0.0001, at);
+      gain.gain.exponentialRampToValueAtTime(volume * level, at + 0.006);
+      gain.gain.exponentialRampToValueAtTime(0.0001, at + length / ratio ** 0.5);
+      osc.connect(gain);
+      gain.connect(audioContext.destination);
+      osc.start(at);
+      osc.stop(at + length + 0.02);
+    });
+  }
+
+  function playSaleSound(preview = false) {
+    // Cash-register "cha-ching". Only a verified increase or the sound button plays it.
+    if (!soundEnabled || !audioContext || audioContext.state !== 'running') return;
+    if (!preview && Date.now() - lastCashPlayedAt < 2900) return;
+    lastCashPlayedAt = Date.now();
+    const now = audioContext.currentTime + 0.02;
+    if (!cashNoiseBuffer) {
+      cashNoiseBuffer = audioContext.createBuffer(1, Math.ceil(audioContext.sampleRate * 0.09), audioContext.sampleRate);
+      const signal = cashNoiseBuffer.getChannelData(0);
+      for (let i = 0; i < signal.length; i++) signal[i] = (Math.random() * 2 - 1) * (1 - i / signal.length) ** 2;
+    }
+    [0, 0.1].forEach((delay) => {
+      const drawer = audioContext.createBufferSource();
+      const filter = audioContext.createBiquadFilter();
+      const gain = audioContext.createGain();
+      drawer.buffer = cashNoiseBuffer;
+      filter.type = 'bandpass';
+      filter.frequency.value = 3200;
+      gain.gain.value = 0.5;
+      drawer.connect(filter);
+      filter.connect(gain);
+      gain.connect(audioContext.destination);
+      drawer.start(now + delay);
+    });
+    bell(1318.5, now + 0.13, 0.22, 0.9);
+    bell(1760, now + 0.25, 0.22, 1.3);
+  }
 
   function playMilestoneSound() {
+    if (!soundEnabled || !audioContext || audioContext.state !== 'running') return;
+    const now = audioContext.currentTime + 0.05;
+    [523.25, 659.25, 783.99, 1046.5, 783.99, 1046.5, 1318.5].forEach((note, i) => bell(note, now + i * 0.16, 0.2, 1.6));
+  }
+
+  /* ---------- Fireworks for the goal ---------- */
+  const ctx = el.canvas.getContext('2d');
+  function resizeCanvas() {
+    const ratio = Math.min(1.5, window.devicePixelRatio || 1);
+    el.canvas.width = Math.round(window.innerWidth * ratio);
+    el.canvas.height = Math.round(window.innerHeight * ratio);
+    if (ctx) ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
+  }
+
+  function firework() {
+    if (!ctx || sparks.length > 420) return;
+    const x = window.innerWidth * (0.08 + Math.random() * 0.84);
+    const y = window.innerHeight * (0.08 + Math.random() * 0.4);
+    const color = FIREWORKS[Math.floor(Math.random() * FIREWORKS.length)];
+    const size = Math.min(window.innerWidth, window.innerHeight) * (0.006 + Math.random() * 0.005);
+    for (let i = 0; i < 64; i++) {
+      const angle = (i / 32) * Math.PI * 2;
+      const speed = size * (i < 32 ? 1 : 0.55) * (0.92 + Math.random() * 0.16);
+      sparks.push({ x, y, vx: Math.cos(angle) * speed, vy: Math.sin(angle) * speed, color, life: 1, decay: 0.009 + Math.random() * 0.006 });
+    }
+  }
+
+  function tickFx() {
+    ctx.clearRect(0, 0, window.innerWidth, window.innerHeight);
+    ctx.lineCap = 'round';
+    ctx.lineWidth = Math.max(2, window.innerWidth / 700);
+    sparks = sparks.filter((p) => p.life > 0);
+    for (const p of sparks) {
+      p.x += p.vx; p.y += p.vy; p.vx *= 0.972; p.vy = p.vy * 0.972 + 0.035; p.life -= p.decay;
+      ctx.globalAlpha = Math.max(0, p.life);
+      ctx.strokeStyle = p.color;
+      ctx.beginPath();
+      ctx.moveTo(p.x, p.y);
+      ctx.lineTo(p.x - p.vx * 5, p.y - p.vy * 5);
+      ctx.stroke();
+    }
+    ctx.globalAlpha = 1;
+    if (sparks.length || performance.now() < effectUntil) effectFrame = requestAnimationFrame(tickFx);
+    else effectFrame = 0;
+  }
+
+  function stopCelebration() {
+    window.clearInterval(celebrationTimer);
+    celebrationTimer = 0;
+    effectUntil = 0;
+    sparks = [];
+    cancelAnimationFrame(effectFrame);
+    effectFrame = 0;
+    if (ctx) ctx.clearRect(0, 0, window.innerWidth, window.innerHeight);
+    document.body.classList.remove('is-celebrating');
+    el.overlay.hidden = true;
+  }
+
+  function startCelebration() {
+    if (!lastSnapshot || !lastSnapshot.target_achieved || !el.overlay.hidden) return;
+    el.overlay.hidden = false;
+    document.body.classList.add('is-celebrating');
+    el.returnButton.focus({ preventScroll: true });
+    playMilestoneSound();
+    if (reduceMotion || !ctx) return;
+    const startedAt = performance.now();
+    const launch = () => {
+      if (document.hidden) return;
+      // Big opening for 30 seconds, then a calmer show until someone closes it.
+      if (performance.now() - startedAt > 30000 && Math.random() > 0.3) return;
+      firework();
+      effectUntil = performance.now() + 1000;
+      if (!effectFrame) effectFrame = requestAnimationFrame(tickFx);
+    };
+    launch(); launch(); launch();
+    celebrationTimer = window.setInterval(launch, 650);
+  }
+
+  el.returnButton.addEventListener('click', stopCelebration);
+  document.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape' && !el.overlay.hidden) stopCelebration();
+  });
+  // After the goal is reached, click the star to replay the celebration.
+  el.scene.addEventListener('click', (event) => { if (event.target.closest('#goal')) startCelebration(); });
+  el.soundButton.addEventListener('click', async () => {
+    soundEnabled = !soundEnabled;
+    el.soundButton.setAttribute('aria-pressed', String(soundEnabled));
+    el.soundButton.textContent = soundEnabled ? 'Sound is on' : 'Turn sound on';
     if (!soundEnabled) return;
     try {
       const AudioCtx = window.AudioContext || window.webkitAudioContext;
       if (!AudioCtx) return;
       audioContext = audioContext || new AudioCtx();
-      if (audioContext.state === 'suspended') audioContext.resume().catch(() => {});
-      const now = audioContext.currentTime + .04;
-      [523.25, 659.25, 783.99, 1046.5, 1318.5].forEach((frequency, index) => {
-        const osc = audioContext.createOscillator();
-        const volume = audioContext.createGain();
-        osc.type = 'sine'; osc.frequency.value = frequency;
-        volume.gain.setValueAtTime(0.0001, now + index * .13);
-        volume.gain.exponentialRampToValueAtTime(.065, now + index * .13 + .045);
-        volume.gain.exponentialRampToValueAtTime(.0001, now + index * .13 + .62);
-        osc.connect(volume); volume.connect(audioContext.destination);
-        osc.start(now + index * .13); osc.stop(now + index * .13 + .64);
-      });
-    } catch (_) { /* Browsers may refuse audio without interaction. */ }
-  }
+      await audioContext.resume();
+      playSaleSound(true);
+    } catch (_) { /* The screen works the same without sound. */ }
+  });
+  window.addEventListener('resize', () => { resizeCanvas(); drawScene(); }, { passive: true });
 
-  const ctx = el.canvas.getContext('2d');
-  const palette = ['#f3d798', '#d8ac5e', '#fff3d3', '#c79340', '#ffffff'];
-  function resizeCanvas() {
-    const ratio = Math.min(2, window.devicePixelRatio || 1);
-    el.canvas.width = Math.round(window.innerWidth * ratio);
-    el.canvas.height = Math.round(window.innerHeight * ratio);
-    if (ctx) ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
-  }
-  window.addEventListener('resize', resizeCanvas, { passive: true });
   resizeCanvas();
-
-  function spawnBurst(x, y, count, spread = 1) {
-    if (!ctx) return;
-    count = Math.max(0, Math.min(count, (window.innerWidth < 740 ? 220 : 460) - confetti.length));
-    for (let i = 0; i < count; i++) {
-      const a = Math.random() * Math.PI * 2;
-      const speed = (2 + Math.random() * 8) * spread;
-      confetti.push({
-        x, y, vx: Math.cos(a) * speed, vy: Math.sin(a) * speed - 2,
-        angle: Math.random() * 6.28, spin: (Math.random() - .5) * .18,
-        size: 3 + Math.random() * 6, color: palette[Math.floor(Math.random() * palette.length)],
-        life: 1, decay: .006 + Math.random() * .004,
-      });
-    }
-  }
-  function tickFx() {
-    if (!ctx) return;
-    ctx.clearRect(0, 0, window.innerWidth, window.innerHeight);
-    const now = performance.now();
-    if (now < effectUntil && confetti.length < 380 && Math.random() > .945) {
-      const x = window.innerWidth * (.15 + Math.random() * .70);
-      const y = window.innerHeight * (.12 + Math.random() * .48);
-      spawnBurst(x, y, 7, .70);
-    }
-    confetti = confetti.filter(p => p.life > 0);
-    for (const p of confetti) {
-      p.x += p.vx; p.y += p.vy; p.vx *= .992; p.vy += .085;
-      p.angle += p.spin; p.life -= p.decay;
-      ctx.save(); ctx.translate(p.x, p.y); ctx.rotate(p.angle);
-      ctx.globalAlpha = Math.max(0, p.life); ctx.fillStyle = p.color;
-      ctx.fillRect(-p.size / 2, -p.size / 2, p.size, p.size * .55);
-      ctx.restore();
-    }
-    if (confetti.length || performance.now() < effectUntil) effectFrame = requestAnimationFrame(tickFx);
-    else { effectFrame = 0; ctx.clearRect(0, 0, window.innerWidth, window.innerHeight); }
-  }
-  function stopCelebration() {
-    window.clearInterval(celebrationTimer);
-    celebrationTimer = 0;
-    celebrationStartedAt = 0;
-    effectUntil = 0;
-    confetti = [];
-    if (el.overlayBanknotes) el.overlayBanknotes.replaceChildren();
-    if (effectFrame) { cancelAnimationFrame(effectFrame); effectFrame = 0; }
-    if (ctx) ctx.clearRect(0, 0, window.innerWidth, window.innerHeight);
-    el.overlay.classList.remove('is-celebrating');
-    el.overlay.hidden = true;
-  }
-  function persistentCelebrationPulse() {
-    if (el.overlay.hidden || reduceMotion || document.hidden || !ctx) return;
-    const elapsed = (performance.now() - celebrationStartedAt) / 1000;
-    // Spectacular opening 30s, sustained for 2.5min, gentle ambient thereafter.
-    const count = elapsed < 30 ? 60 : elapsed < 180 ? 36 : 14;
-    spawnBurst(window.innerWidth * (.18 + Math.random() * .64), window.innerHeight * .22, count, elapsed < 30 ? 1 : .66);
-    effectUntil = performance.now() + (elapsed < 30 ? 2200 : elapsed < 180 ? 4000 : 10000);
-    if (!effectFrame) effectFrame = requestAnimationFrame(tickFx);
-  }
-  function startCelebration() {
-    if (!lastSnapshot || !lastSnapshot.target_achieved || !el.overlay.hidden) return;
-    el.overlay.hidden = false;
-    el.overlay.classList.add('is-celebrating');
-    el.returnButton.focus({ preventScroll: true });
-    playMilestoneSound(); // Once on opening; no repetitive loud fanfare.
-    celebrationStartedAt = performance.now();
-    if (!reduceMotion && el.overlayBanknotes) {
-      const notes = document.createDocumentFragment();
-      const count = window.innerWidth < 741 ? 12 : 21;
-      for (let i = 0; i < count; i++) {
-        const banknote = document.createElement('span');
-        banknote.className = 'overlay-banknote';
-        banknote.style.setProperty('--note-left', ((i * 43.3 + 8) % 96) + '%');
-        banknote.style.setProperty('--note-duration', (9 + (i % 6) * 1.3) + 's');
-        banknote.style.setProperty('--note-delay', (-(i * 1.27 % 15)) + 's');
-        banknote.style.setProperty('--note-sway', ((i % 2 ? 1 : -1) * (70 + (i % 4) * 24)) + 'px');
-        notes.appendChild(banknote);
-      }
-      el.overlayBanknotes.replaceChildren(notes);
-    }
-    if (!reduceMotion && ctx) {
-      const w = window.innerWidth, h = window.innerHeight;
-      spawnBurst(w * .20, h * .28, 180);
-      spawnBurst(w * .80, h * .28, 180);
-      spawnBurst(w * .50, h * .25, 100);
-      effectUntil = performance.now() + 9500;
-      if (!effectFrame) effectFrame = requestAnimationFrame(tickFx);
-      celebrationTimer = window.setInterval(persistentCelebrationPulse, 4000);
-    }
-  }
-  el.returnButton.addEventListener('click', stopCelebration);
-  document.addEventListener('keydown', (event) => {
-    if (event.key === 'Escape' && !el.overlay.hidden) stopCelebration();
-  });
-  el.soundButton.addEventListener('click', async () => {
-    soundEnabled = !soundEnabled;
-    el.soundButton.setAttribute('aria-pressed', String(soundEnabled));
-    el.soundLabel.textContent = soundEnabled ? 'ATM SOUND ON' : 'ENABLE CASH AUDIO';
-    if (soundEnabled) {
-      try {
-        const AudioCtx = window.AudioContext || window.webkitAudioContext;
-        if (AudioCtx) { audioContext = audioContext || new AudioCtx(); await audioContext.resume(); if (audioContext.state === 'running') playCashSound(true); }
-      } catch (_) { /* Visual celebration works regardless of audio permission. */ }
-    }
-  });
-
-  // User-initiated replay is available after reaching the milestone, via double-click on the banner.
-  el.achieved.title = 'Double-click to replay the celebration';
-  el.achieved.addEventListener('dblclick', startCelebration);
-
+  drawScene();
   window.setInterval(updateCountdown, 1000);
   poll();
 })();
