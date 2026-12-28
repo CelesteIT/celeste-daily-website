@@ -1,4 +1,6 @@
-"""Celeste Daily private October 2026, Rs. 265M milestone display.
+"""Celeste Daily private monthly sales milestone display.
+
+TO START A NEW MONTH: change only the three CAMPAIGN_ values below, then deploy.
 
 Vercel Python BaseHTTPRequestHandler; no third-party dependencies.
 Never expose Odoo credentials to HTML, JS, cookies, or API responses.
@@ -26,12 +28,22 @@ from urllib.parse import parse_qs, urlsplit
 LOG = logging.getLogger(__name__)
 ASSETS = Path(__file__).resolve().parent / "celebration_assets"
 TZ = timezone(timedelta(hours=5, minutes=30))
-EVENT_START = date(2026, 10, 1)
-EVENT_LAST_DAY = date(2026, 10, 31)
-EVENT_END = datetime(2026, 11, 1, tzinfo=TZ)
-TARGET = Decimal("265000000.00")
-EVENT_KEY = "CELESTE_OCTOBER_265_MILLION"
-COOKIE_NAME = "celeste_265m_oct_event"  # Separate from September sessions.
+
+# ---- Campaign settings: the only lines to edit for a new month ----
+CAMPAIGN_YEAR = 2026
+CAMPAIGN_MONTH = 12
+CAMPAIGN_TARGET_MILLIONS = 280
+# -------------------------------------------------------------------
+
+EVENT_START = date(CAMPAIGN_YEAR, CAMPAIGN_MONTH, 1)
+_NEXT_MONTH = (EVENT_START + timedelta(days=32)).replace(day=1)
+EVENT_LAST_DAY = _NEXT_MONTH - timedelta(days=1)
+EVENT_END = datetime(_NEXT_MONTH.year, _NEXT_MONTH.month, 1, tzinfo=TZ)
+TARGET = Decimal(CAMPAIGN_TARGET_MILLIONS) * Decimal("1000000.00")
+MONTH_NAME = ("January", "February", "March", "April", "May", "June", "July", "August",
+              "September", "October", "November", "December")[CAMPAIGN_MONTH - 1]
+EVENT_KEY = f"CELESTE_{CAMPAIGN_YEAR}_{CAMPAIGN_MONTH:02d}_{CAMPAIGN_TARGET_MILLIONS}M"
+COOKIE_NAME = f"celeste_{CAMPAIGN_TARGET_MILLIONS}m_{CAMPAIGN_YEAR}{CAMPAIGN_MONTH:02d}_event"  # New sign-in per campaign.
 COOKIE_MAX_AGE = 86400
 SOURCE_CACHE_SECONDS = 25  # Per warm Vercel instance; today remains directly Odoo-driven.
 HISTORY_CACHE_SECONDS = 900  # Reverify completed-day sales every <=15 min per warm instance.
@@ -73,7 +85,7 @@ def _session_token(secret: bytes) -> tuple[str, int]:
     midnight = datetime.combine(now.date() + timedelta(days=1), datetime.min.time(), tzinfo=TZ)
     remaining = int((min(EVENT_END, midnight) - now).total_seconds())
     if remaining <= 0 or not _event_open():
-        raise RuntimeError("October celebration campaign is not active.")
+        raise RuntimeError("Celebration campaign is not active.")
     lifetime = min(COOKIE_MAX_AGE, remaining)
     expiry = int(time.time()) + lifetime
     body = f"v1.{expiry}"
@@ -191,7 +203,7 @@ def _verified_historical_part(window: tuple[date, date]) -> Decimal:
     start, end = window
     length = (end - start).days + 1
     if not 1 <= length <= 8 or start < EVENT_START:
-        raise ValueError("Historical sales window is outside the October campaign")
+        raise ValueError("Historical sales window is outside the campaign month")
     dashboard, _ = _fetch_dashboard(start, end)
     comparison = dashboard["sales_comparison"]
     today = _money(comparison["today"]["sale_value"], "today.sale_value")
@@ -219,12 +231,12 @@ def _verified_historical_part(window: tuple[date, date]) -> Decimal:
 
 
 def _historical_windows(through: date) -> list[tuple[date, date]]:
-    # Disjoint October-only partitions. No September sales can enter this total.
+    # Disjoint partitions of the campaign month only. No other month can enter this total.
     # Eight-day windows are the user-verified *inclusive* Odoo seven_day contract.
     if through < EVENT_START:
         return []
     if through > EVENT_LAST_DAY:
-        raise ValueError("Historical date exceeds October")
+        raise ValueError("Historical date exceeds the campaign month")
     cursor = EVENT_START
     windows = []
     while (through - cursor).days + 1 >= 8:
@@ -287,7 +299,7 @@ def _today_snapshot(business_day: date) -> tuple[Decimal, int, datetime]:
 
 def celebration_snapshot() -> dict:
     if not _event_open():
-        raise ValueError("October 2026 campaign is not active")
+        raise ValueError("Campaign is not active")
     business_day = now_local().date()
     yesterday = business_day - timedelta(days=1)
     # Historical and current-day reads are independently protected; a history
@@ -299,7 +311,7 @@ def celebration_snapshot() -> dict:
         today, orders, read_at = today_future.result()
     current = now_local()
     if current.date() != business_day or not _event_open():
-        raise ValueError("October campaign business date changed during upstream read")
+        raise ValueError("Campaign business date changed during upstream read")
     if (current - read_at).total_seconds() > MAX_SOURCE_AGE_SECONDS:
         raise ValueError("Odoo current-day response is stale")
     if (current - history_at).total_seconds() > MAX_HISTORY_AGE_SECONDS:
@@ -330,22 +342,42 @@ def celebration_snapshot() -> dict:
     }
 
 
-_LOGIN_HTML = """<!doctype html><html lang="en"><head><meta charset="utf-8">
+def _render(template: str) -> bytes:
+    # Fills campaign wording from the settings above; no sales figures pass through here.
+    for name, value in {
+        "MONTH": MONTH_NAME,
+        "YEAR": str(CAMPAIGN_YEAR),
+        "MILLIONS": str(CAMPAIGN_TARGET_MILLIONS),
+        "TARGET": str(int(TARGET)),
+        "EVENT_KEY": EVENT_KEY,
+        "EVENT_START": EVENT_START.isoformat(),
+        "EVENT_LAST_DAY": EVENT_LAST_DAY.isoformat(),
+        "DEADLINE": EVENT_END.isoformat(),
+    }.items():
+        template = template.replace("{{" + name + "}}", value)
+    return template.encode("utf-8")
+
+
+_SIMPLE_HEAD = """<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="robots" content="noindex,nofollow,noarchive"><meta name="theme-color" content="#090909">
-<title>Celeste Daily | Celebration Access</title>
+<meta name="robots" content="noindex,nofollow,noarchive"><meta name="theme-color" content="#000000">
+<title>Celeste Daily | The road to {{MILLIONS}} million</title>
 <link rel="stylesheet" href="/celebration/celebration.css"></head>
-<body><main class="login-shell"><section class="login-card">
-<div class="login-brand-visual" aria-label="Celeste Daily"><img class="brand-emblem" src="/celebration/emblem.png" alt="" width="46" height="46"><img class="brand-wordmark" src="/celebration/wordmark.png" alt="Celeste Daily" width="208" height="49"></div>
-<div class="login-eyebrow">PRIVATE MILESTONE DISPLAY · OCTOBER 2026</div>
-<h1>THE ROAD TO<br>265 MILLION.</h1>
-<p>Enter your celebration access password to follow our live October milestone.</p>
+<body class="simple"><main class="simple-shell">
+<div class="brand"><img class="brand-emblem" src="/celebration/emblem.png" alt=""><img class="brand-wordmark" src="/celebration/wordmark.png" alt="Celeste"></div>
+"""
+
+_LOGIN_HTML = _SIMPLE_HEAD + """<h1>The road to {{MILLIONS}} million</h1>
+<p>Sign in to follow {{MONTH}}'s live sales.</p>
 {{ERROR}}<form method="post" action="/celebration/login" autocomplete="off">
-<label for="password">ACCESS PASSWORD</label>
+<label for="password">Access password</label>
 <input type="password" name="password" id="password" minlength="16" maxlength="256" required autocomplete="off" autofocus>
-<button type="submit">OPEN LIVE CELEBRATION →</button></form>
-<p class="login-foot">PRIVATE CELESTE TEAM VIEW · LIVE PICKME + UBER SALES</p>
-</section></main></body></html>"""
+<button type="submit">Open live sales</button></form>
+</main></body></html>"""
+
+_CLOSED_HTML = _SIMPLE_HEAD + """<h1>This campaign is closed</h1>
+<p>The {{MONTH}} {{YEAR}} dashboard only runs during that month. Contact the IT team to start a new one.</p>
+</main></body></html>"""
 
 
 class handler(BaseHTTPRequestHandler):
@@ -399,10 +431,10 @@ class handler(BaseHTTPRequestHandler):
         return _session_valid(self.headers.get("Cookie", ""), secret)
 
     def _login_page(self, error: bool = False) -> None:
-        body = _LOGIN_HTML.replace(
+        body = _render(_LOGIN_HTML.replace(
             "{{ERROR}}",
-            '<div class="login-error">Incorrect access password. Please try again.</div>' if error else "",
-        ).encode("utf-8")
+            '<div class="login-error">That password is not correct. Check it and try again.</div>' if error else "",
+        ))
         self._send(403 if error else 200, body, "text/html; charset=utf-8")
 
     def _login_same_origin(self) -> bool:
@@ -464,7 +496,7 @@ class handler(BaseHTTPRequestHandler):
                 self._send(503, b"Celebration access has not been configured.", "text/plain; charset=utf-8")
                 return
             if not _event_open():
-                self._send(409, b"The October 2026 campaign is not active.", "text/plain; charset=utf-8")
+                self._send(409, _render(_CLOSED_HTML), "text/html; charset=utf-8")
                 return
             if not self._authenticated():
                 self._login_page()
@@ -474,14 +506,14 @@ class handler(BaseHTTPRequestHandler):
             except OSError:
                 self._send(503, b"Celebration page unavailable", "text/plain; charset=utf-8")
                 return
-            self._send(200, data, "text/html; charset=utf-8")
+            self._send(200, _render(data.decode("utf-8")), "text/html; charset=utf-8")
             return
         if view == "data":
             if not self._authenticated():
                 self._json(401, {"detail": "Celebration sign-in required"})
                 return
             if not _event_open():
-                self._json(409, {"detail": "The October 2026 campaign is not active"})
+                self._json(409, {"detail": "This campaign is not active"})
                 return
             try:
                 result = celebration_snapshot()
@@ -513,7 +545,7 @@ class handler(BaseHTTPRequestHandler):
             })
             return
         if not _event_open():
-            self._json(409, {"detail": "The October 2026 campaign is not active"})
+            self._json(409, {"detail": "This campaign is not active"})
             return
         try:
             length = int(self.headers.get("Content-Length", "0"))
@@ -537,7 +569,7 @@ class handler(BaseHTTPRequestHandler):
         try:
             token, lifetime = _session_token(secret)
         except RuntimeError:
-            self._json(409, {"detail": "The October 2026 campaign is not active"})
+            self._json(409, {"detail": "This campaign is not active"})
             return
         self._send(303, b"", "text/plain; charset=utf-8", {
             "Location": "/celebration",
