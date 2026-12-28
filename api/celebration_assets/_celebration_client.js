@@ -235,8 +235,8 @@
     if (Number.isInteger(data.order_count_today)) {
       el.todayOrders.textContent = data.order_count_today.toLocaleString('en-LK') + ' orders on Uber and PickMe';
     }
-    el.lastSync.textContent = 'Today updated ' + fmtTime(data.live_read_at);
-    el.historySync.textContent = 'Earlier days checked ' + fmtTime(data.history_verified_at);
+    el.lastSync.textContent = 'Updated ' + fmtTime(data.live_read_at);
+    el.historySync.textContent = 'Same figures as the aggregator dashboard';
     updateScene(data.monthly_sales);
     if (data.target_achieved) {
       el.remainingLabel.textContent = 'Past our goal by';
